@@ -148,8 +148,10 @@
 ;   J erase display    K erase line   L insert lines  M delete lines
 ;   P delete chars     X erase chars  S scroll up
 ;   T scroll down      r set scroll region (DECSTBM top;bottom)
-;   t set rows from 1st parameter     n (stub)
+;   t set rows from 1st parameter
 ;   s save cursor+attrs               u restore cursor+attrs
+;   SPACE p  cursor visibility, as console.device (1.12): "0 p" hides
+;            the cursor, " p" and "1 p" show it
 ;   h set mode:   20 = LNM (LF implies CR)
 ;                 >1 = scroll at margins    ?7 = auto-wrap
 ;                 ?1 = cursor keys ESC O x (DECCKM, read by the client
@@ -459,8 +461,10 @@ con_TimerReq        EQU $22C    ; 1.11: long, the blink timer's request
 con_TimerPort       EQU $230    ;   long: its reply port
 con_BlinkPhase      EQU $234    ;   word: 0 blinking cells shown, else hidden
 con_BlinkSeen       EQU $236    ;   word: <>0 once a blinking cell was drawn
-CON_FRAME           EQU $23E    ; handler stack frame holding con (was $210;
-                                ;   con starts at frame+6: $237 is its last byte)
+con_CursorOff       EQU $238    ; 1.12: word, <>0 = the client hid the cursor
+con_HaveDigit       EQU $23A    ;   word: <>0 once this sequence had a digit
+CON_FRAME           EQU $242    ; handler stack frame holding con (was $210;
+                                ;   con starts at frame+6: $23B is its last byte)
 TIMEREQUEST_SIZE    EQU 40      ; struct timerequest
 TR_ADDREQUEST       EQU 9
 UNIT_VBLANK         EQU 1
@@ -524,10 +528,9 @@ DevInit:                                ; was AJL_0_20
         move.l  A1,D0
         lea     LIB_VERSION(A5),A3
         move.w  D0,(A3)+                ; lib_Version  = 1
-        lea     11,A1                   ; 1.11: revision 11 (screen buffer,
-                                        ;   IBMCMD_READTEXT, blink)
+        lea     12,A1                   ; 1.12: revision 12 (cursor on/off)
         move.l  A1,D0
-        move.w  D0,(A3)+                ; lib_Revision = 11
+        move.w  D0,(A3)+                ; lib_Revision = 12
         move.l  #DevIdString,(A3)+      ; lib_IdString
         lea     dev_RelocTab(A5),A3
         clr.l   (A3)+                   ; dev_RelocTab = NULL
@@ -824,6 +827,7 @@ HandlerProc:                            ; was JL_0_2EC
         clr.l   $16+con_TimerReq(A7)    ;   no blink timer
         clr.l   $16+con_TimerPort(A7)
         clr.l   $16+con_BlinkPhase(A7)  ;   (and con_BlinkSeen)
+        clr.l   $16+con_CursorOff(A7)   ; 1.12: shown (and con_HaveDigit)
         move.l  A6,$10(A7)
         suba.l  A1,A1
         movea.l AbsExecBase.W,A6
@@ -1971,11 +1975,21 @@ Csi_m_SetGraphics:                      ; was AJL_0_858
         rts
 
 ;---------------------------------------------------------------------
-; CSI 'n' -- device status report: not implemented, ignored.
+; CSI SPACE 'p' -- cursor visibility, as console.device (1.12): an
+; explicit 0 hides the cursor, no parameter or any other shows it.
+; ConWrite took the block off before the string and draws it after it,
+; so setting the flag is enough. (Took the table slot of the 'n' stub:
+; an unknown sequence is ignored too.)
 ;---------------------------------------------------------------------
-Csi_n_Stub:                             ; was AJL_0_AD8
-        subq.w  #4,A7
-        addq.w  #4,A7
+Csi_p_CursorVisible:
+        movea.l 4(A7),A0                ; con
+        clr.w   con_CursorOff(A0)
+        tst.w   con_HaveDigit(A0)
+        beq.b   .done                   ; "CSI SPACE p": show
+        tst.b   con_Params(A0)
+        bne.b   .done
+        move.w  #1,con_CursorOff(A0)
+.done:
         rts
 
 ;---------------------------------------------------------------------
@@ -2791,6 +2805,8 @@ ToggleCursor:                           ; was JL_0_1182
         bls.b   .colOk
         move.w  D0,con_Col(A5)          ; clamp a stuck-right cursor
 .colOk:
+        tst.w   con_CursorOff(A5)       ; 1.12: hidden, nothing to draw
+        bne.w   .hidden                 ;   or remove
         movea.l con_RastPort(A5),A1
         movea.l g_GfxBase(A4),A6
         moveq   #COMPLEMENT,D0
@@ -2843,6 +2859,7 @@ ToggleCursor:                           ; was JL_0_1182
         move.b  #$FF,rp_Mask(A1)        ; 1.5: all planes again
         moveq   #JAM2,D0
         jsr     _LVOSetDrMd(A6)         ; back to normal text mode
+.hidden:
         movem.l (A7)+,D2-D3/A5-A6
         adda.w  #$14,A7
         rts
@@ -2860,6 +2877,7 @@ ParserReset:                            ; was JL_0_1228
         clr.b   con_Params+1(A0)
         clr.w   con_RawCnt(A0)
         clr.b   con_RawBuf(A0)
+        clr.w   con_HaveDigit(A0)
         addq.w  #4,A7
         rts
 
@@ -3818,6 +3836,7 @@ ConWrite:                               ; was JL_0_14F6
         moveq   #'9',D0
         cmp.b   D0,D4
         bhi.b   .notDigit
+        move.w  #1,con_HaveDigit(A5)
         subi.b  #'0',D4                 ; digit: param = param*10+d
         andi.w  #$F,D4                  ; digit value, stale bits off
         movea.l con_ParamIdx(A5),A0
@@ -4810,7 +4829,7 @@ DevName:                                ; was AL_2_1C
         dc.b    "ibmcon.device",0,0
         dc.b    0
 DevIdString:                            ; was AL_2_2C
-        dc.b    "ibmcon.device 1.11",0
+        dc.b    "ibmcon.device 1.12",0
         dc.b    0
 
 ;=====================================================================
@@ -4824,7 +4843,7 @@ DevIdString:                            ; was AL_2_2C
 GlobalsInit:                            ; was SegmentBeginn3
         ds.l    1                       ; $000: (unused)
         dc.b    0                       ; $004
-        dc.b    "$VER: ibmcon.device 1.11 (28.9.2026)",0,0,0
+        dc.b    "$VER: ibmcon.device 1.12 (21.12.2026)",0,0
         ifne    *-GlobalsInit-$2C
         fail    "the $VER string must end where EscTable ($2C) starts"
         endif
@@ -4885,8 +4904,8 @@ EscTable:                               ; = g_EscTable, was AL_3_2C
         dc.b    '?','l'                 ; reset DEC mode
         dc.l    Csi_m_SetGraphics
         dc.b    0,'m'                   ; select graphic rendition
-        dc.l    Csi_n_Stub
-        dc.b    0,'n'                   ; (device status report)
+        dc.l    Csi_p_CursorVisible     ; 1.12: in the slot of the 'n' stub
+        dc.b    ' ','p'                 ; cursor on / off
         dc.l    Csi_s_SaveCursor
         dc.b    0,'s'                   ; save cursor
         dc.l    Csi_u_RestoreCursor

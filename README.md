@@ -1,4 +1,4 @@
-# ibmcon.device -- annotated disassembly (1.4 bug-fixed, 1.5 to 1.11)
+# ibmcon.device -- annotated disassembly (1.4 bug-fixed, 1.5 to 1.12)
 
 An IBM PC style ANSI console for the Amiga: an Exec device that a program
 opens on its own window and writes text and escape sequences to, with the
@@ -192,3 +192,14 @@ A1200 (FS-UAE, AGA and Picasso96 screens) and on the Workbench.
 * `tests/readtext_probe.c` checks the buffer on an Amiga: 17 cases, each
   drawing path read back through `IBMCMD_READTEXT`.
 * Version 1.11 (lib_Revision 11).
+
+## 1.12 (2026-12-21)
+
+* **Cursor on and off, as console.device.** `CSI 0 SPACE p` (`ESC[0 p`)
+  hides the cursor; `CSI SPACE p` (`ESC[ p`) and `CSI 1 SPACE p` show it.
+  A new opener starts with the cursor shown. The DEC form `CSI ?25h/l` is
+  not supported.
+* The CSI table is full, so the entry took the slot of `CSI n`, which did
+  nothing.
+* `tests/cursor_probe.c` checks this on an Amiga.
+* Version 1.12 (lib_Revision 12).
