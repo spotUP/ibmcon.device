@@ -1,4 +1,4 @@
-# ibmcon.device -- annotated disassembly (1.4 bug-fixed, 1.5 to 1.12)
+# ibmcon.device -- annotated disassembly (1.4 bug-fixed, 1.5 to 1.13)
 
 An IBM PC style ANSI console for the Amiga: an Exec device that a program
 opens on its own window and writes text and escape sequences to, with the
@@ -203,3 +203,21 @@ A1200 (FS-UAE, AGA and Picasso96 screens) and on the Workbench.
   nothing.
 * `tests/cursor_probe.c` checks this on an Amiga.
 * Version 1.12 (lib_Revision 12).
+
+## 1.13 (2026-12-21)
+
+* **What was drawn since the last call.** `IBMCMD_GETDAMAGE` ($7FE4) lets a
+  program that recolours the screen after a write redraw only the rows that
+  changed, also when the same text was written again. `io_Data` (even
+  address) gets, in words: the rows of the screen buffer, then the scroll as
+  top row, bottom row (from 1) and count (above 0 up, below 0 down, 0 none:
+  ignore top and bottom). One byte a row follows, 1 = redraw. Move the rows
+  by the count first, then redraw the marked ones. `io_Actual` = 8 + rows.
+* The call forgets what it returned. Scrolls of one region in one direction
+  add up. Any other second scroll, or a region scrolled out completely, is
+  returned as marked rows without a scroll.
+* The cursor and the blink timer mark nothing.
+* An error forgets nothing: `IOERR_NOCMD` no buffer, `IOERR_BADADDRESS`
+  `io_Data` NULL or odd, `IOERR_BADLENGTH` `io_Length` under 8 + rows.
+* `tests/damage_probe.c` checks this on an Amiga.
+* Version 1.13 (lib_Revision 13).

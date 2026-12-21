@@ -261,10 +261,26 @@ IBMCMD_READTEXT     EQU $7FE3   ; 1.11: row io_Offset (1-based) of the screen
                                 ;   into io_Data, 4 bytes a cell (character, fg,
                                 ;   bg, flags), at most io_Length bytes;
                                 ;   io_Actual = bytes. IOERR_NOCMD: no buffer
+IBMCMD_GETDAMAGE    EQU $7FE4   ; 1.13: what was drawn since the last call, into
+                                ;   io_Data (even address), then forgotten:
+                                ;     word rows    of the screen buffer
+                                ;     word top     the rows (1-based) that
+                                ;     word bottom  scrolled
+                                ;     word n       by n: > 0 up, < 0 down,
+                                ;                  0 = no scroll, ignore both
+                                ;     byte[rows]   1 = redraw this row
+                                ;   The flags are for after the scroll: move
+                                ;   top..bottom by n, then redraw the flagged
+                                ;   rows. io_Actual = 8+rows. An error resets
+                                ;   nothing: IOERR_NOCMD no buffer,
+                                ;   IOERR_BADADDRESS io_Data NULL or odd,
+                                ;   IOERR_BADLENGTH io_Length under 8+rows
 IO_OFFSET           EQU $2C
 rp_Mask             EQU $18
 IOERR_OPENFAIL      EQU -1
 IOERR_NOCMD         EQU $FD     ; -3 as a byte
+IOERR_BADLENGTH     EQU $FC     ; -4
+IOERR_BADADDRESS    EQU $FB     ; -5
 
 ; struct Process ------------------------------------------------------
 pr_MsgPort          EQU $5C
@@ -454,7 +470,8 @@ con_HeightPx        EQU $21C    ; drawable height when the grid was measured
 con_WrapPending     EQU $21E    ; 1.5: word, <>0 = a character filled the last
                                 ;   column; the next printable wraps first
 con_Shadow          EQU $220    ; 1.11: long, the screen buffer (4 bytes a cell)
-con_ShadowSize      EQU $224    ;   long: its size in bytes
+con_ShadowSize      EQU $224    ;   long: its size in bytes (1.13: with the
+                                ;   damage flags behind the cells)
 con_ShadowCols      EQU $228    ;   word: its columns (con_Cols when made)
 con_ShadowRows      EQU $22A    ;   word: its rows
 con_TimerReq        EQU $22C    ; 1.11: long, the blink timer's request
@@ -463,8 +480,13 @@ con_BlinkPhase      EQU $234    ;   word: 0 blinking cells shown, else hidden
 con_BlinkSeen       EQU $236    ;   word: <>0 once a blinking cell was drawn
 con_CursorOff       EQU $238    ; 1.12: word, <>0 = the client hid the cursor
 con_HaveDigit       EQU $23A    ;   word: <>0 once this sequence had a digit
-CON_FRAME           EQU $242    ; handler stack frame holding con (was $210;
-                                ;   con starts at frame+6: $23B is its last byte)
+con_Damage          EQU $23C    ; 1.13: long, one byte a row, 1 = drawn since
+                                ;   the last IBMCMD_GETDAMAGE (in con_Shadow)
+con_DmgTop          EQU $240    ;   word: the scroll since then: top row,
+con_DmgBot          EQU $242    ;   word: bottom row,
+con_DmgN            EQU $244    ;   word: rows up (> 0) or down (< 0), 0 none
+CON_FRAME           EQU $24C    ; handler stack frame holding con (was $210;
+                                ;   con starts at frame+6: $245 is its last byte)
 TIMEREQUEST_SIZE    EQU 40      ; struct timerequest
 TR_ADDREQUEST       EQU 9
 UNIT_VBLANK         EQU 1
@@ -528,9 +550,9 @@ DevInit:                                ; was AJL_0_20
         move.l  A1,D0
         lea     LIB_VERSION(A5),A3
         move.w  D0,(A3)+                ; lib_Version  = 1
-        lea     12,A1                   ; 1.12: revision 12 (cursor on/off)
+        lea     13,A1                   ; 1.13: revision 13 (GETDAMAGE)
         move.l  A1,D0
-        move.w  D0,(A3)+                ; lib_Revision = 12
+        move.w  D0,(A3)+                ; lib_Revision = 13
         move.l  #DevIdString,(A3)+      ; lib_IdString
         lea     dev_RelocTab(A5),A3
         clr.l   (A3)+                   ; dev_RelocTab = NULL
@@ -828,6 +850,9 @@ HandlerProc:                            ; was JL_0_2EC
         clr.l   $16+con_TimerPort(A7)
         clr.l   $16+con_BlinkPhase(A7)  ;   (and con_BlinkSeen)
         clr.l   $16+con_CursorOff(A7)   ; 1.12: shown (and con_HaveDigit)
+        clr.l   $16+con_Damage(A7)      ; 1.13: nothing drawn or scrolled
+        clr.l   $16+con_DmgTop(A7)      ;   (and con_DmgBot)
+        clr.w   $16+con_DmgN(A7)
         move.l  A6,$10(A7)
         suba.l  A1,A1
         movea.l AbsExecBase.W,A6
@@ -947,6 +972,8 @@ HandlerProc:                            ; was JL_0_2EC
         beq.b   .doGetModes             ;   sending cursor keys (DECCKM)
         cmpi.l  #IBMCMD_READTEXT,D0     ; 1.11: a row of the screen, for a
         beq.b   .doReadText             ;   client copying or saving it
+        cmpi.l  #IBMCMD_GETDAMAGE,D0    ; 1.13: the rows drawn, for a client
+        beq.w   .doGetDamage            ;   recolouring them (copper)
         subq.l  #3,D0                   ; CMD_WRITE?
         beq.w   .doWrite
         subi.l  #CMD_DIE-CMD_WRITE,D0   ; CMD_DIE?
@@ -969,12 +996,12 @@ HandlerProc:                            ; was JL_0_2EC
         swap    D0
         move.w  $16+con_Col(A7),D0
         move.l  D0,IO_ACTUAL(A5)        ; row<<16 | column
-        bra.b   .reply
+        bra.w   .reply
 .doGetModes:
         moveq   #0,D0
         move.w  $16+con_Modes(A7),D0
         move.l  D0,IO_ACTUAL(A5)        ; con_Modes
-        bra.b   .reply
+        bra.w   .reply
 .doReadText:
         movea.l A5,A3                   ; A3 = request (the startup
         lea     $16(A7),A5              ;   message is long replied)
@@ -1005,7 +1032,44 @@ HandlerProc:                            ; was JL_0_2EC
         bpl.b   .rtCopy
 .rtDone:
         movea.l A3,A5
-        bra.b   .reply
+        bra.w   .reply
+.doGetDamage:
+        movea.l A5,A3                   ; A3 = request, as above
+        lea     $16(A7),A5
+        clr.l   IO_ACTUAL(A3)
+        moveq   #IOERR_NOCMD-256,D0
+        tst.l   con_Shadow(A5)
+        beq.b   .gdError
+        moveq   #IOERR_BADADDRESS-256,D0
+        move.l  IO_DATA(A3),D1
+        beq.b   .gdError
+        btst    #0,D1                   ; odd: a word write would crash a
+        bne.b   .gdError                ;   68000
+        movea.l D1,A1
+        moveq   #0,D1
+        move.w  con_ShadowRows(A5),D1
+        addq.l  #8,D1
+        moveq   #IOERR_BADLENGTH-256,D0
+        cmp.l   IO_LENGTH(A3),D1
+        bhi.b   .gdError
+        move.l  D1,IO_ACTUAL(A3)
+        move.w  con_ShadowRows(A5),D1
+        move.w  D1,(A1)+
+        move.w  con_DmgTop(A5),(A1)+
+        move.w  con_DmgBot(A5),(A1)+
+        move.w  con_DmgN(A5),(A1)+
+        clr.w   con_DmgN(A5)
+        movea.l con_Damage(A5),A0
+        bra.b   .gdNext
+.gdRow:
+        move.b  (A0),(A1)+
+        clr.b   (A0)+
+.gdNext:
+        dbra    D1,.gdRow
+        bra.b   .rtDone
+.gdError:
+        move.b  D0,IO_ERROR(A3)
+        bra.b   .rtDone
 .doSetPens:
         move.l  IO_DATA(A5),-(A7)
         pea     $1A(A7)                 ; &con (one long pushed)
@@ -3011,11 +3075,86 @@ ShadowBlank:
         lsl.l   #8,D2
         rts
 
+; Damage (1.13, IBMCMD_GETDAMAGE). The rows are marked where they are
+; drawn, never by comparing cells: a client that recolours the pixels must
+; redo a row that was drawn again with the same text. Drawing the cursor
+; and blinking mark nothing.
+
+; ShadowMark -- row D0.w was drawn.
+ShadowMark:
+        movem.l D0/A0,-(A7)
+        tst.l   con_Shadow(A5)
+        beq.b   .none
+        subq.w  #1,D0
+        cmp.w   con_ShadowRows(A5),D0
+        bcc.b   .none
+        movea.l con_Damage(A5),A0
+        move.b  #1,0(A0,D0.W)
+.none:
+        movem.l (A7)+,D0/A0
+        rts
+
+; ShadowMarkRows -- rows D0.w to D1.w were drawn.
+ShadowMarkRows:
+        move.w  D0,-(A7)
+        bra.b   .next
+.row:
+        bsr.b   ShadowMark
+        addq.w  #1,D0
+.next:
+        cmp.w   D1,D0
+        ble.b   .row
+        move.w  (A7)+,D0
+        rts
+
+; ShadowNoteScroll -- rows D0.w..D1.w are about to scroll by D3.w (> 0 up).
+; Scrolls of one region in one direction add up. Any other second scroll,
+; or a whole region scrolled out, leaves no scroll, only marked rows.
+ShadowNoteScroll:
+        movem.l D0-D4,-(A7)
+        move.w  D1,D4
+        sub.w   D0,D4
+        addq.w  #1,D4                   ; rows in the region
+        ble.b   .done
+        move.w  con_DmgN(A5),D2
+        beq.b   .add
+        cmp.w   con_DmgTop(A5),D0
+        bne.b   .second
+        cmp.w   con_DmgBot(A5),D1
+        bne.b   .second
+        eor.w   D3,D2
+        bmi.b   .second                 ; the other direction
+.add:
+        add.w   con_DmgN(A5),D3
+        move.w  D3,D2
+        bpl.b   .positive
+        neg.w   D2
+.positive:
+        cmp.w   D4,D2
+        bcc.b   .markNew                ; nothing of the region is left
+        move.w  D0,con_DmgTop(A5)
+        move.w  D1,con_DmgBot(A5)
+        move.w  D3,con_DmgN(A5)
+        bra.b   .done
+.second:
+        movem.w D0-D1,-(A7)
+        move.w  con_DmgTop(A5),D0
+        move.w  con_DmgBot(A5),D1
+        bsr.b   ShadowMarkRows
+        movem.w (A7)+,D0-D1
+.markNew:
+        bsr.b   ShadowMarkRows
+        clr.w   con_DmgN(A5)
+.done:
+        movem.l (A7)+,D0-D4
+        rts
+
 ; ShadowPutRun -- the pending text run (FlushText) into the buffer.
 ShadowPutRun:
         movem.l D0-D3/A0-A1,-(A7)
-        bsr.b   ShadowAttr
+        bsr.w   ShadowAttr
         move.w  con_Row(A5),D0
+        bsr.w   ShadowMark
         move.w  con_TextCol(A5),D1
         lea     con_TextBuf(A5),A1
         move.w  con_TextLen(A5),D3
@@ -3041,7 +3180,8 @@ ShadowFill:
         movem.l D1-D3/A0,-(A7)
         tst.w   D3
         ble.b   .done
-        bsr.b   ShadowBlank
+        bsr.w   ShadowMark
+        bsr.w   ShadowBlank
         subq.w  #1,D3
 .cell:
         bsr.w   ShadowAddr
@@ -3076,10 +3216,11 @@ ShadowFillAll:
         moveq   #1,D0
         move.w  con_ShadowRows(A5),D1
         bsr.b   ShadowFillRows
-        movem.l (A7)+,D0-D1
+        clr.w   con_DmgN(A5)            ; 1.13: every row is marked, so an
+        movem.l (A7)+,D0-D1             ;   earlier scroll no longer counts
         rts
 
-; ShadowCopyRow -- row D0.w onto row D4.w.
+; ShadowCopyRow -- row D0.w onto row D4.w, with its damage flag.
 ShadowCopyRow:
         movem.l D0-D2/A0-A1,-(A7)
         moveq   #1,D1
@@ -3095,12 +3236,16 @@ ShadowCopyRow:
         move.l  (A1)+,(A0)+
 .next:
         dbra    D2,.cell
+        move.w  2(A7),D1                ; the source row (saved D0)
+        movea.l con_Damage(A5),A0
+        move.b  -1(A0,D1.W),-1(A0,D4.W)
 .done:
         movem.l (A7)+,D0-D2/A0-A1
         rts
 
 ; ShadowScrollUp -- rows D0.w..D1.w move up D3.w rows; blanks below.
 ShadowScrollUp:
+        bsr.w   ShadowNoteScroll
         movem.l D0-D5,-(A7)
         move.w  D0,D4                   ; destination row
         move.w  D1,D5                   ; bottom
@@ -3126,6 +3271,9 @@ ShadowScrollUp:
 
 ; ShadowScrollDown -- rows D0.w..D1.w move down D3.w rows; blanks above.
 ShadowScrollDown:
+        neg.w   D3
+        bsr.w   ShadowNoteScroll
+        neg.w   D3
         movem.l D0-D5,-(A7)
         move.w  D0,D5                   ; top
         move.w  D1,D4                   ; destination row
@@ -3136,7 +3284,7 @@ ShadowScrollDown:
         sub.w   D3,D0                   ; source row
         cmp.w   D5,D0
         blt.b   .blank
-        bsr.b   ShadowCopyRow
+        bsr.w   ShadowCopyRow
         bra.b   .next
 .blank:
         move.w  D4,D0
@@ -3153,6 +3301,7 @@ ShadowScrollDown:
 ; rest of the row moves left, blanks at the end (CSI P).
 ShadowDeleteCells:
         movem.l D1-D5/A0-A1,-(A7)
+        bsr.w   ShadowMark
         bsr.w   ShadowBlank
         move.w  D1,D4                   ; destination column
         move.w  con_ShadowCols(A5),D5
@@ -3187,6 +3336,7 @@ ShadowDeleteCells:
 ; of the row moves right (CSI @).
 ShadowInsertCells:
         movem.l D1-D5/A0-A1,-(A7)
+        bsr.w   ShadowMark
         bsr.w   ShadowBlank
         move.w  D1,D5                   ; first column
         move.w  con_ShadowCols(A5),D4   ; destination column
@@ -3234,6 +3384,9 @@ ShadowResize:
         move.w  D4,D3
         mulu    D5,D3
         lsl.l   #2,D3                   ; bytes
+        moveq   #0,D0
+        move.w  D5,D0
+        add.l   D0,D3                   ; 1.13: and a damage flag a row
         move.l  D3,D0
         moveq   #0,D1                   ; MEMF_ANY
         movea.l AbsExecBase.W,A6
@@ -3248,7 +3401,12 @@ ShadowResize:
         move.l  D3,con_ShadowSize(A5)
         move.w  D4,con_ShadowCols(A5)
         move.w  D5,con_ShadowRows(A5)
-        bsr.w   ShadowFillAll
+        add.l   D3,D0                   ; the flags end the buffer
+        moveq   #0,D1
+        move.w  D5,D1
+        sub.l   D1,D0
+        move.l  D0,con_Damage(A5)
+        bsr.w   ShadowFillAll           ; (marks every row)
         move.l  A2,D0
         beq.b   .done
         cmp.w   D7,D5                   ; rows to keep: the fewer
@@ -4244,6 +4402,8 @@ DevBeginIO:                             ; was AJL_0_1976
         beq.b   .forward
         cmpi.l  #IBMCMD_READTEXT,D0     ; 1.11: a row of the screen
         beq.b   .forward
+        cmpi.l  #IBMCMD_GETDAMAGE,D0    ; 1.13: the rows drawn
+        beq.b   .forward
         subq.l  #CMD_WRITE,D0
         bne.b   .badCmd
 .forward:
@@ -4829,7 +4989,7 @@ DevName:                                ; was AL_2_1C
         dc.b    "ibmcon.device",0,0
         dc.b    0
 DevIdString:                            ; was AL_2_2C
-        dc.b    "ibmcon.device 1.12",0
+        dc.b    "ibmcon.device 1.13",0
         dc.b    0
 
 ;=====================================================================
@@ -4843,7 +5003,7 @@ DevIdString:                            ; was AL_2_2C
 GlobalsInit:                            ; was SegmentBeginn3
         ds.l    1                       ; $000: (unused)
         dc.b    0                       ; $004
-        dc.b    "$VER: ibmcon.device 1.12 (21.12.2026)",0,0
+        dc.b    "$VER: ibmcon.device 1.13 (21.12.2026)",0,0
         ifne    *-GlobalsInit-$2C
         fail    "the $VER string must end where EscTable ($2C) starts"
         endif
