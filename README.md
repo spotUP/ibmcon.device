@@ -1,11 +1,18 @@
 # ibmcon.device -- annotated disassembly (1.4 bug-fixed, 1.5 to 1.11)
 
-The ANSI console DCTelnet draws its terminal with. `ibmcon.device` 1.4
-(Mar 9 1998) was freeware and shipped as a binary only; this drawer holds
-its reassembled, annotated source and the fixes and additions DCTelnet's
-PETSCII, RTG and 256-colour work needed. `make` builds `ibmcon.device`;
-DCTelnet ships it in its own `Devs` drawer and opens the newest copy it
-finds there or in `DEVS:`.
+An IBM PC style ANSI console for the Amiga: an Exec device that a program
+opens on its own window and writes text and escape sequences to, with the
+16 ANSI colours that console.device does not have. It runs on a plain 68000.
+
+`ibmcon.device` 1.4 (Mar 9 1998) was freeware and was released as a binary
+only. This repository holds its reassembled, annotated source, and the fixes
+and additions made since, most of them for
+[DCTelnet](https://github.com/spotUP/dctelnet), which includes this
+repository as a submodule. DCTelnet ships the device in its own `Devs`
+drawer and opens the newest copy it finds there or in `DEVS:`.
+
+`make` builds `ibmcon.device` (vasm and vlink); `make check` tests that the
+result holds plain 68000 code only.
 
 Source: reassembled dump of `ibmcon.device` 1.4 (Mar 9 1998) from
 https://www.computerdevices.it/vintage_amiga_page/download/ibmcon.device.asm
