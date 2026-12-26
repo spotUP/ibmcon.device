@@ -77,6 +77,28 @@ static void expect(const char *name, int r, const char *want)
     say(line);
 }
 
+/* 1.14: the colours SGR seq leaves in a cell (needs IBMCMD_SETPENS, so the
+ * bright pens exist on any depth). */
+static void colour(const char *name, const char *seq, int fg, int bg)
+{
+    char text[256], line[400];
+    UBYTE cell[4];
+
+    out("\033[0m\033[1;1H");
+    out(seq);
+    out("X\033[0m");
+    row(1, text, cell);
+    if (cell[0] == 'X' && cell[1] == fg && cell[2] == bg)
+        sprintf(line, "PASS %s\n", name);
+    else
+    {
+        sprintf(line, "FAIL %s: char %c fg %d bg %d, want fg %d bg %d\n", name,
+                (int)cell[0], (int)cell[1], (int)cell[2], fg, bg);
+        failures++;
+    }
+    say(line);
+}
+
 int main(int argc, char **argv)
 {
     struct MsgPort *port;
@@ -129,6 +151,22 @@ int main(int argc, char **argv)
             (int)cell[0], (int)cell[1], (int)cell[2], (int)cell[3]);
     if (!(cell[0] == 'X' && cell[2] == 4 && (cell[3] & 0x10))) failures++;
     say(line);
+    {
+        static UBYTE pens[16] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+
+        io->io_Command = 0x7FE0;            /* IBMCMD_SETPENS */
+        io->io_Data = pens;
+        io->io_Length = 16;
+        DoIO((struct IORequest *)io);
+    }
+    colour("SGR 91 is bright red text", "\033[91m", 9, 0);
+    colour("SGR 97;104 is bright white on bright blue", "\033[97;104m", 15, 12);
+    colour("SGR 38;5;196 is the nearest ANSI colour, bright red", "\033[38;5;196m", 9, 0);
+    colour("SGR 48;5;21 is a bright blue background", "\033[48;5;21m", 7, 12);
+    colour("SGR 38;5;1 is red, not bold or blink", "\033[38;5;1m", 1, 0);
+    colour("SGR 38;2;255;0;0 is skipped as a whole", "\033[32;38;2;255;0;31m", 2, 0);
+    colour("SGR 25 keeps a bright background", "\033[101;25m", 7, 9);
+    colour("SGR 31 still red", "\033[31m", 1, 0);
     out("\033[2J\033[1;1Hrow1\033[2;1Hrow2\033[S");
     expect("CSI S scrolls up", 1, "row2");
     out("\033[T");

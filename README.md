@@ -1,4 +1,4 @@
-# ibmcon.device -- annotated disassembly (1.4 bug-fixed, 1.5 to 1.13)
+# ibmcon.device -- annotated disassembly (1.4 bug-fixed, 1.5 to 1.14)
 
 An IBM PC style ANSI console for the Amiga: an Exec device that a program
 opens on its own window and writes text and escape sequences to, with the
@@ -221,3 +221,15 @@ A1200 (FS-UAE, AGA and Picasso96 screens) and on the Workbench.
   `io_Data` NULL or odd, `IOERR_BADLENGTH` `io_Length` under 8 + rows.
 * `tests/damage_probe.c` checks this on an Amiga.
 * Version 1.13 (lib_Revision 13).
+
+## 1.14 (2026-12-26)
+
+* **Bright and 256 colours.** SGR 90-97 and 100-107 select the bright text
+  and background colours (8-15), as `1;3x` and iCE do. SGR `38;5;n` and
+  `48;5;n` select xterm colour n as the nearest of the 16 ANSI colours
+  (xterm's values). Until 1.14 these were ignored and `38;5;n` was read as
+  SGR 5 (blink) and SGR n, so a BBS's bright and 256-colour text came out in
+  the default white and a copper client (DCTelnet) had no colour to show.
+* `38;2;r;g;b` and `48;2;r;g;b` are skipped as a whole.
+* SGR 25 takes the bright background away only after a blink in iCE mode.
+* Version 1.14 (lib_Revision 14).

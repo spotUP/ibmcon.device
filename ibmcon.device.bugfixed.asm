@@ -161,7 +161,9 @@
 ;   m SGR: 0 reset, 1 bold (bright pens / pen 3 on 4-colour screens),
 ;          3 italic, 4 underline, 5 blink (1.11: the cells blink every
 ;          half second; a bright background in iCE mode), 7 reverse, 23/24/25 italic/underline/blink off,
-;          30-37/39 foreground, 40-47/49 background
+;          30-37/39 foreground, 40-47/49 background, 1.14: 90-97 / 100-107
+;          bright text / background, 38;5;n / 48;5;n as the nearest of the 16,
+;          38;2;r;g;b / 48;2;r;g;b skipped
 ; ESC 7 / ESC 8 save / restore the cursor, as CSI s / CSI u.
 ;
 ;=====================================================================
@@ -550,9 +552,9 @@ DevInit:                                ; was AJL_0_20
         move.l  A1,D0
         lea     LIB_VERSION(A5),A3
         move.w  D0,(A3)+                ; lib_Version  = 1
-        lea     13,A1                   ; 1.13: revision 13 (GETDAMAGE)
+        lea     14,A1                   ; 1.14: revision 14 (bright and 256 SGR)
         move.l  A1,D0
-        move.w  D0,(A3)+                ; lib_Revision = 13
+        move.w  D0,(A3)+                ; lib_Revision = 14
         move.l  #DevIdString,(A3)+      ; lib_IdString
         lea     dev_RelocTab(A5),A3
         clr.l   (A3)+                   ; dev_RelocTab = NULL
@@ -1783,6 +1785,20 @@ Csi_m_SetGraphics:                      ; was AJL_0_858
         moveq   #0,D0
         move.b  D1,D0
         move.b  D1,$20(A7)
+        cmpi.l  #38,D0                  ; 1.14: 38 and 48 take the colour
+        beq.w   .sgrExtended            ;   from the parameters after them
+        cmpi.l  #48,D0
+        beq.w   .sgrExtended
+        cmpi.l  #90,D0                  ; 1.14: 90-97 and 100-107, the
+        bcs.b   .classic                ;   bright text and backgrounds
+        cmpi.l  #97,D0
+        bls.w   .sgrBrightFg
+        cmpi.l  #100,D0
+        bcs.w   .next
+        cmpi.l  #107,D0
+        bls.w   .sgrBrightBg
+        bra.w   .next
+.classic:
         cmpi.l  #50,D0
         bcc.w   .next                   ; >49: ignore
         add.w   D0,D0
@@ -1849,7 +1865,58 @@ Csi_m_SetGraphics:                      ; was AJL_0_858
         move.w  D0,D5                   ; style changed
         move.w  D0,$2A(A7)              ; bg changed
         bra.w   .next
-.sgrBold:                               ; 1: only when the screen depth
+.sgrBrightFg:                           ; 90-97 (1.14): pen 8-15
+        subi.w  #90-8,D0
+        bra.b   .setFg
+.sgrBrightBg:                           ; 100-107 (1.14): pen 8-15
+        subi.w  #100-8,D0
+        bra.b   .setBg
+.sgrExtended:                           ; 38/48 (1.14): 5;n is xterm colour n
+        moveq   #0,D0                   ;   as its nearest ANSI colour (the
+        move.w  D4,D0                   ;   cells hold 16); 2;r;g;b is skipped
+        addq.l  #1,D0
+        cmp.l   D7,D0
+        bcc.w   .next                   ; 38 alone
+        move.b  0(A3,D0.L),D1           ; 5 or 2
+        addq.l  #1,D0                   ; D0 = index of n (or r)
+        cmpi.b  #5,D1
+        beq.b   .ext256
+        cmpi.b  #2,D1
+        bne.w   .next                   ; unknown: only the 38/48 goes
+        addq.w  #4,D4                   ; shortcut: 24-bit colours are dropped,
+        bra.w   .next                   ;   map r;g;b to 16 if a BBS needs them
+.ext256:
+        addq.w  #2,D4                   ; past 5;n
+        cmp.l   D7,D0
+        bcc.w   .next                   ; n missing
+        moveq   #0,D1
+        move.b  0(A3,D0.L),D1
+        lea     Xterm256Ansi(PC),A0
+        moveq   #0,D0
+        move.b  0(A0,D1.W),D0           ; 0-15
+        cmpi.b  #38,$20(A7)
+        bne.b   .setBg
+.setFg:                                 ; D0 = ANSI colour 0-15
+        tst.w   con_FixedPen(A5)
+        bne.w   .next                   ; colours locked on this depth
+        tst.w   con_BoldPens(A5)
+        bne.b   .setFgPen
+        andi.w  #7,D0                   ; 8 pens: the plain colour
+.setFgPen:                              ; shortcut: no unit-1 swap of 9/15 without SETPENS
+        move.w  D0,con_FgPen(A5)
+        moveq   #1,D6
+        bra.w   .next
+.setBg:
+        tst.w   con_FixedPen(A5)
+        bne.w   .next
+        tst.w   con_BoldPens(A5)
+        bne.b   .setBgPen
+        andi.w  #7,D0
+.setBgPen:
+        move.w  D0,con_BgPen(A5)
+        move.w  #1,$2A(A7)
+        bra.w   .next
+.sgrBold:                             ; 1: only when the screen depth
         tst.w   con_BoldPens(A5)        ;    allows a bold rendering
         beq.w   .next
         bset    #4,con_AttrFlags(A5)
@@ -1871,8 +1938,12 @@ Csi_m_SetGraphics:                      ; was AJL_0_858
         move.w  #1,$2A(A7)              ;   pen below
         bra.w   .next
 .sgrBlinkOff:                           ; 25 (1.10): bit 3 of the bg pen
-        bclr    #6,con_AttrFlags(A5)    ;   is only ever set by iCE (SGR
-        bclr    #3,con_BgPen+1(A5)      ;   40-47 give 0-7)
+        bclr    #6,con_AttrFlags(A5)    ;   is set by iCE, so only after a
+        beq.b   .blinkWasOff            ;   blink in iCE mode (1.14: SGR
+        btst    #4,con_ModeFlags(A5)    ;   100-107 set it too)
+        beq.b   .blinkWasOff
+        bclr    #3,con_BgPen+1(A5)
+.blinkWasOff:
         move.w  #1,$2A(A7)
         bra.w   .next
 .sgrItalicOff:                          ; 23
@@ -2037,6 +2108,26 @@ Csi_m_SetGraphics:                      ; was AJL_0_858
         movem.l (A7)+,D2/D4-D7/A3/A5-A6
         adda.w  #$C,A7
         rts
+
+; Xterm256Ansi (1.14): the nearest of the 16 ANSI colours (xterm's values)
+; for each xterm colour, SGR 38;5;n / 48;5;n.
+Xterm256Ansi:
+        dc.b    0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+        dc.b    0,4,4,4,12,12,2,6,6,6,6,12,2,6,6,6
+        dc.b    6,14,2,6,6,6,14,14,10,6,6,14,14,14,10,10
+        dc.b    14,14,14,14,1,5,5,5,5,12,3,8,8,8,8,12
+        dc.b    3,8,8,8,8,7,3,8,8,8,7,7,3,8,8,7
+        dc.b    7,14,10,10,7,7,14,14,1,5,5,5,5,13,3,8
+        dc.b    8,8,8,7,3,8,8,8,7,7,3,8,8,7,7,7
+        dc.b    3,8,7,7,7,7,11,7,7,7,7,7,1,5,5,5
+        dc.b    13,13,3,8,8,8,7,7,3,8,8,7,7,7,3,8
+        dc.b    7,7,7,7,11,7,7,7,7,7,11,7,7,7,7,15
+        dc.b    9,5,5,13,13,13,3,8,8,7,7,13,3,8,7,7
+        dc.b    7,7,11,7,7,7,7,7,11,7,7,7,7,15,11,11
+        dc.b    7,7,15,15,9,9,13,13,13,13,9,9,7,7,13,13
+        dc.b    11,7,7,7,7,7,11,7,7,7,7,15,11,11,7,7
+        dc.b    15,15,11,11,7,15,15,15,0,0,0,0,0,0,8,8
+        dc.b    8,8,8,8,8,8,8,8,7,7,7,7,7,7,15,15
 
 ;---------------------------------------------------------------------
 ; CSI SPACE 'p' -- cursor visibility, as console.device (1.12): an
@@ -4989,7 +5080,7 @@ DevName:                                ; was AL_2_1C
         dc.b    "ibmcon.device",0,0
         dc.b    0
 DevIdString:                            ; was AL_2_2C
-        dc.b    "ibmcon.device 1.13",0
+        dc.b    "ibmcon.device 1.14",0
         dc.b    0
 
 ;=====================================================================
@@ -5003,7 +5094,7 @@ DevIdString:                            ; was AL_2_2C
 GlobalsInit:                            ; was SegmentBeginn3
         ds.l    1                       ; $000: (unused)
         dc.b    0                       ; $004
-        dc.b    "$VER: ibmcon.device 1.13 (21.12.2026)",0,0
+        dc.b    "$VER: ibmcon.device 1.14 (26.12.2026)",0,0
         ifne    *-GlobalsInit-$2C
         fail    "the $VER string must end where EscTable ($2C) starts"
         endif
